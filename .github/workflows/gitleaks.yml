@@ -1,0 +1,81 @@
+# Secret scan for this repository.
+# Gitleaks v8.30.1 is the official release binary. The sha256 below is the
+# digest published in that release's checksums file. actions/checkout is
+# pinned by full commit SHA. Checkout uses the default GITHUB_TOKEN; this
+# workflow sets no other secrets and does not use a Gitleaks license key.
+# Triggers are push and pull_request only.
+
+name: Gitleaks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    name: gitleaks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks v8.30.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$(uname -m)" != "x86_64" ]; then
+            echo "Pinned Gitleaks archive is linux/x86_64."
+            exit 1
+          fi
+          version="8.30.1"
+          archive="gitleaks_${version}_linux_x64.tar.gz"
+          # Published in gitleaks_8.30.1_checksums.txt on the v8.30.1 release:
+          # https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_checksums.txt
+          expected="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+          work="$(mktemp -d)"
+          curl -sSfL --retry 3 --retry-delay 2 \
+            -o "${work}/${archive}" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${version}/${archive}"
+          echo "${expected}  ${work}/${archive}" | sha256sum -c -
+          tar -xzf "${work}/${archive}" -C "${work}" gitleaks
+          "${work}/gitleaks" detect \
+            --source "${GITHUB_WORKSPACE}" \
+            --redact \
+            --no-banner \
+            --no-color \
+            --exit-code 1
+
+  # Tripwire, not a lock: a pull request can edit this job.
+  tripwire:
+    name: secret-scan-tripwire
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Fail when the secret-scan check or its config changes
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # Tripwire, not a lock: a pull request can edit this job.
+          git cat-file -e "${BASE_SHA}^{commit}"
+          git cat-file -e "${HEAD_SHA}^{commit}"
+          changed="$(git diff --name-only --no-renames "${BASE_SHA}" "${HEAD_SHA}")"
+          matches="$(printf '%s\n' "${changed}" | grep -E '(^|/)\.github/|(^|/)\.gitleaks\.toml$|(^|/)\.gitleaksignore$' || true)"
+          if [ -n "${matches}" ]; then
+            printf '%s\n' "${matches}"
+            echo "This PR changes the secret-scan check or its config. Denis must read this diff himself before merge; no bot merges it."
+            exit 1
+          fi
+          echo "No changes under .github/ or to a gitleaks config."
